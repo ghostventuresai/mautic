@@ -6,7 +6,9 @@ use Mautic\CoreBundle\Controller\FormController;
 use Mautic\UserBundle\Entity\User;
 use Mautic\UserBundle\Form\Type\PasswordResetConfirmType;
 use Mautic\UserBundle\Form\Type\PasswordResetType;
+use Mautic\UserBundle\Form\Type\UserInviteRegistrationType;
 use Mautic\UserBundle\Model\UserModel;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 
@@ -15,7 +17,7 @@ class PublicController extends FormController
     /**
      * Generates a new password for the user and emails it to them.
      */
-    public function passwordResetAction(Request $request): \Symfony\Component\HttpFoundation\RedirectResponse|\Symfony\Component\HttpFoundation\Response
+    public function passwordResetAction(Request $request, LoggerInterface $logger): \Symfony\Component\HttpFoundation\RedirectResponse|\Symfony\Component\HttpFoundation\Response
     {
         /** @var UserModel $model */
         $model = $this->getModel('user');
@@ -43,7 +45,8 @@ class PublicController extends FormController
                         $model->sendResetEmail($user);
                     }
                     $this->addFlashMessage('mautic.user.user.notice.passwordreset');
-                } catch (\Exception) {
+                } catch (\RuntimeException $e) {
+                    $logger->error($this->translator->trans('mautic.user.password.reset.email.failed', [], 'messages').': '.$e->getMessage());
                     $this->addFlashMessage('mautic.user.user.notice.passwordreset.error', [], 'error');
                 }
 
@@ -134,6 +137,83 @@ class PublicController extends FormController
                 'form' => $form->createView(),
             ],
             'contentTemplate' => '@MauticUser/Security/resetconfirm.html.twig',
+            'passthroughVars' => [
+                'route' => $action,
+            ],
+        ]);
+    }
+
+    public function inviteAction(Request $request, UserPasswordHasherInterface $hasher, UserModel $model, LoggerInterface $logger): mixed
+    {
+        $token  = $request->get('token');
+        $invite = $model->getInvite($token);
+        if (null === $invite) {
+            $this->addFlashMessage('mautic.user.invite.invalid', [], 'error', 'flashes');
+
+            return $this->redirectToRoute('login');
+        }
+
+        $action = $this->generateUrl('mautic_user_invite_register', ['token' => $token]);
+        $form   = $this->formFactory->create(UserInviteRegistrationType::class, [], [
+            'action' => $action,
+        ]);
+
+        if ('POST' === $request->getMethod()) {
+            $form->handleRequest($request);
+
+            // Check if user already exists before form validation
+            $existingUser = $model->getRepository()->findOneBy(['email' => $invite->getEmail()]);
+            if ($existingUser) {
+                $this->addFlashMessage('mautic.user.invite.error.email_exists', [], 'error', 'flashes');
+
+                return $this->delegateView([
+                    'viewParameters' => [
+                        'form' => $form->createView(),
+                    ],
+                    'contentTemplate' => '@MauticUser/Security/register.html.twig',
+                    'passthroughVars' => [
+                        'route' => $action,
+                    ],
+                ]);
+            }
+
+            if ($form->isSubmitted() && $form->isValid()) {
+                try {
+                    $formData = $form->getData();
+
+                    // Create user from form data
+                    $user = new User();
+                    $user->setUsername($formData['username']);
+                    $user->setFirstName($formData['firstName']);
+                    $user->setLastName($formData['lastName']);
+                    $user->setEmail($invite->getEmail());
+                    $user->setPlainPassword($formData['plainPassword']);
+                    $user->setRole($invite->getRole());
+
+                    if (!empty($formData['locale'])) {
+                        $user->setLocale($formData['locale']);
+                    }
+
+                    $encoded = $model->checkNewPassword($user, $hasher, $user->getPlainPassword());
+                    $user->setPassword($encoded);
+
+                    $model->saveEntity($user);
+                    $model->markInviteUsed($invite);
+                    $this->addFlashMessage('mautic.user.invite.account_created', [], 'notice', 'flashes');
+
+                    return $this->redirectToRoute('login');
+                } catch (\Doctrine\DBAL\Exception $e) {
+                    $logger->error($this->translator->trans('mautic.user.invite.registration.database.error', [], 'messages').': '.$e->getMessage());
+                    $this->addFlashMessage('mautic.user.invite.error.database', [], 'error', 'flashes');
+                }
+            }
+        }
+
+        return $this->delegateView([
+            'viewParameters' => [
+                'form' => $form->createView(),
+            ],
+            'contentTemplate' => '@MauticUser/Security/register.html.twig',
             'passthroughVars' => [
                 'route' => $action,
             ],

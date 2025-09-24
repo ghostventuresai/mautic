@@ -12,6 +12,7 @@ use Mautic\CoreBundle\Translation\Translator;
 use Mautic\EmailBundle\Helper\MailHelper;
 use Mautic\UserBundle\Entity\Role;
 use Mautic\UserBundle\Entity\User;
+use Mautic\UserBundle\Entity\UserInvite;
 use Mautic\UserBundle\Entity\UserRepository;
 use Mautic\UserBundle\Entity\UserToken;
 use Mautic\UserBundle\Enum\UserTokenAuthorizator;
@@ -23,7 +24,6 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\Form\FormFactoryInterface;
 use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
-use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasher;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Contracts\EventDispatcher\Event;
@@ -64,7 +64,7 @@ class UserModel extends FormModel implements GlobalSearchInterface
     public function saveEntity($entity, $unlock = true): void
     {
         if (!$entity instanceof User) {
-            throw new MethodNotAllowedHttpException(['User'], 'Entity must be of class User()');
+            throw new MethodNotAllowedHttpException(['User'], $this->translator->trans('mautic.user.entity.must.be.user', [], 'validators'));
         }
 
         parent::saveEntity($entity, $unlock);
@@ -110,7 +110,7 @@ class UserModel extends FormModel implements GlobalSearchInterface
     public function createForm($entity, FormFactoryInterface $formFactory, $action = null, $options = []): \Symfony\Component\Form\FormInterface
     {
         if (!$entity instanceof User) {
-            throw new MethodNotAllowedHttpException(['User'], 'Entity must be of class User()');
+            throw new MethodNotAllowedHttpException(['User'], $this->translator->trans('mautic.user.entity.must.be.user', [], 'validators'));
         }
         if (!empty($action)) {
             $options['action'] = $action;
@@ -158,7 +158,7 @@ class UserModel extends FormModel implements GlobalSearchInterface
     protected function dispatchEvent($action, &$entity, $isNew = false, ?Event $event = null): ?Event
     {
         if (!$entity instanceof User) {
-            throw new MethodNotAllowedHttpException(['User'], 'Entity must be of class User()');
+            throw new MethodNotAllowedHttpException(['User'], $this->translator->trans('mautic.user.entity.must.be.user', [], 'validators'));
         }
 
         switch ($action) {
@@ -217,7 +217,7 @@ class UserModel extends FormModel implements GlobalSearchInterface
      *
      * @param string $newPassword
      */
-    public function resetPassword(User $user, UserPasswordHasher $hasher, $newPassword): void
+    public function resetPassword(User $user, UserPasswordHasherInterface $hasher, $newPassword): void
     {
         $hashedPassword = $this->checkNewPassword($user, $hasher, $newPassword);
 
@@ -265,9 +265,9 @@ class UserModel extends FormModel implements GlobalSearchInterface
         $this->em->persist($resetToken);
         try {
             $this->em->flush();
-        } catch (\Exception $exception) {
-            $this->logger->error($exception->getMessage());
-            throw new \RuntimeException();
+        } catch (\Doctrine\DBAL\Exception $exception) {
+            $this->logger->error($this->translator->trans('mautic.user.password.reset.token.creation.database.error', [], 'messages').': '.$exception->getMessage());
+            throw new \RuntimeException($this->translator->trans('mautic.user.password.reset.token.creation.failed'), 0, $exception);
         }
         $resetLink  = $this->router->generate('mautic_user_passwordresetconfirm', ['token' => $resetToken->getSecret()], UrlGeneratorInterface::ABSOLUTE_URL);
 
@@ -390,5 +390,54 @@ class UserModel extends FormModel implements GlobalSearchInterface
     public function getOwnerListChoices(): array
     {
         return $this->getRepository()->getOwnerListChoices();
+    }
+
+    public function createInvite(string $email, int $roleId): UserInvite
+    {
+        $role = $this->em->getRepository(Role::class)->find($roleId);
+        if (!$role) {
+            throw new \InvalidArgumentException($this->translator->trans('mautic.user.invite.error.invalid_role', [], 'validators'));
+        }
+
+        $token  = bin2hex(random_bytes(32));
+        $invite = (new UserInvite($role))
+            ->setEmail($email)
+            ->setToken($token)
+            ->setExpiration((new \DateTime())->add(new \DateInterval('PT48H')));
+        $this->em->persist($invite);
+        $this->em->flush();
+
+        $link   = $this->router->generate('mautic_user_invite_register', ['token' => $token], UrlGeneratorInterface::ABSOLUTE_URL);
+        $mailer = $this->mailHelper->getMailer();
+        $mailer->setTo([$email => $email]);
+        $mailer->setSubject($this->translator->trans('mautic.user.invite.subject'));
+        $text = $this->translator->trans('mautic.user.invite.email.body', ['%invite_link%' => '<a href="'.$link.'">'.$link.'</a>']);
+        $text = str_replace('\\n', "\n", $text);
+        $html = nl2br($text);
+        $mailer->setBody($html);
+        $mailer->send();
+
+        return $invite;
+    }
+
+    public function getInvite(string $token): ?UserInvite
+    {
+        /** @var UserInvite|null $invite */
+        $invite = $this->em->getRepository(UserInvite::class)->findOneBy(['token' => $token, 'used' => false]);
+        if (null === $invite) {
+            return null;
+        }
+        if ($invite->getExpiration() < new \DateTime()) {
+            return null;
+        }
+
+        return $invite;
+    }
+
+    public function markInviteUsed(UserInvite $invite): void
+    {
+        $invite->setUsed(true);
+        $this->em->persist($invite);
+        $this->em->flush();
     }
 }
