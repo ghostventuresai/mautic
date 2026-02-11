@@ -3,6 +3,7 @@
 namespace Mautic\FormBundle\Controller;
 
 use Doctrine\Persistence\ManagerRegistry;
+use Mautic\CoreBundle\Configurator\Configurator;
 use Mautic\CoreBundle\Controller\FormController as CommonFormController;
 use Mautic\CoreBundle\Factory\ModelFactory;
 use Mautic\CoreBundle\Factory\PageHelperFactoryInterface;
@@ -11,6 +12,7 @@ use Mautic\CoreBundle\Helper\UserHelper;
 use Mautic\CoreBundle\Security\Permissions\CorePermissions;
 use Mautic\CoreBundle\Service\FlashBag;
 use Mautic\CoreBundle\Translation\Translator;
+use Mautic\FormBundle\Entity\Submission;
 use Mautic\FormBundle\Helper\FormFieldHelper;
 use Mautic\FormBundle\Helper\FormUploader;
 use Mautic\FormBundle\Model\FieldModel;
@@ -392,6 +394,149 @@ class ResultController extends CommonFormController
         );
     }
 
+    public function markSpamAction(Request $request, Configurator $configurator, SubmissionModel $model, FormModel $formModel): \Symfony\Component\HttpFoundation\RedirectResponse|Response
+    {
+        $formId   = $request->get('formId', 0);
+        $objectId = $request->get('objectId', 0);
+        $page     = $request->getSession()->get('mautic.formresult.'.$formId.'.page', 1);
+        $flashes  = [];
+
+        if (Request::METHOD_POST === $request->getMethod()) {
+            /** @var Submission|null $submission */
+            $submission = $model->getEntity($objectId);
+
+            if (null === $submission) {
+                $flashes[] = [
+                    'type'    => 'error',
+                    'msg'     => 'mautic.form.error.notfound',
+                    'msgVars' => ['%id%' => $objectId],
+                ];
+            } elseif (!$this->security->hasEntityAccess('form:forms:editown', 'form:forms:editother', $submission->getCreatedBy())) {
+                return $this->accessDenied();
+            } else {
+                $domain = $submission->getEmailDomain();
+
+                if ($domain) {
+                    $formatted   = '*@'.$domain;
+                    $domains     = $this->coreParametersHelper->get('do_not_submit_emails', []);
+                    $isNewDomain = !in_array($formatted, $domains, true);
+
+                    if ($isNewDomain) {
+                        $this->saveBlockedDomains($configurator, array_merge($domains, [$formatted]));
+                        $this->enableDonotSubmitValidationOnUnconfiguredForms($formModel);
+                    }
+
+                    $flashes[] = [
+                        'type'    => 'notice',
+                        'msg'     => 'mautic.form.result.markspam.success',
+                        'msgVars' => ['%domain%' => $domain],
+                    ];
+                } else {
+                    $flashes[] = [
+                        'type' => 'error',
+                        'msg'  => 'mautic.form.result.markspam.error',
+                    ];
+                }
+            }
+        }
+
+        $viewParameters = [
+            'objectId' => $formId,
+            'page'     => $page,
+        ];
+
+        return $this->postActionRedirect(
+            [
+                'returnUrl'       => $this->generateUrl('mautic_form_results', $viewParameters),
+                'viewParameters'  => $viewParameters,
+                'contentTemplate' => 'Mautic\\FormBundle\\Controller\\ResultController::indexAction',
+                'passthroughVars' => [
+                    'mauticContent' => 'formresult',
+                ],
+                'flashes' => $flashes,
+            ]
+        );
+    }
+
+    public function batchMarkSpamAction(Request $request, Configurator $configurator, SubmissionModel $model, FormModel $formModel): \Symfony\Component\HttpFoundation\RedirectResponse|Response
+    {
+        $formId  = $this->getFormIdFromRequest();
+        $page    = $request->getSession()->get('mautic.formresult.'.$formId.'.page', 1);
+        $flashes = [];
+
+        if (Request::METHOD_POST === $request->getMethod()) {
+            $ids           = json_decode($request->query->get('ids', '[]'), true);
+            $domainsToSave = [];
+
+            foreach ($ids as $id) {
+                /** @var Submission|null $submission */
+                $submission = $model->getEntity($id);
+                if (null === $submission) {
+                    continue;
+                }
+                if (!$this->security->hasEntityAccess('form:forms:editown', 'form:forms:editother', $submission->getCreatedBy())) {
+                    $flashes[] = $this->accessDenied(true);
+                    continue;
+                }
+                $domain = $submission->getEmailDomain();
+                if ($domain) {
+                    $domainsToSave['*@'.$domain] = true;
+                }
+            }
+
+            if (!$domainsToSave) {
+                $flashes[] = [
+                    'type' => 'notice',
+                    'msg'  => 'mautic.form.result.markspam.batch.none',
+                ];
+            } else {
+                $existingDomains = $this->coreParametersHelper->get('do_not_submit_emails', []);
+                $newDomains      = array_keys($domainsToSave);
+                $mergedDomains   = array_values(array_unique(array_merge($existingDomains, $newDomains)));
+
+                $this->saveBlockedDomains($configurator, $mergedDomains);
+                $this->enableDonotSubmitValidationOnUnconfiguredForms($formModel);
+
+                $flashes[] = [
+                    'type' => 'notice',
+                    'msg'  => 'mautic.form.result.markspam.batch.success',
+                ];
+            }
+        }
+
+        $viewParameters = [
+            'objectId' => $formId,
+            'page'     => $page,
+        ];
+
+        return $this->postActionRedirect(
+            [
+                'returnUrl'       => $this->generateUrl('mautic_form_results', $viewParameters),
+                'viewParameters'  => $viewParameters,
+                'contentTemplate' => 'Mautic\\FormBundle\\Controller\\ResultController::indexAction',
+                'passthroughVars' => [
+                    'mauticContent' => 'formresult',
+                ],
+                'flashes' => $flashes,
+            ]
+        );
+    }
+
+    /**
+     * @param array<string> $domains
+     */
+    private function saveBlockedDomains(Configurator $configurator, array $domains): void
+    {
+        $configurator->mergeParameters(['do_not_submit_emails' => $domains]);
+        $configurator->write();
+    }
+
+    private function enableDonotSubmitValidationOnUnconfiguredForms(FormModel $formModel): void
+    {
+        $fieldsToUpdate = $formModel->findEmailFieldsWithMissingDonotSubmitValidation();
+        $formModel->enableDonotSubmitValidationOnEmailFields($fieldsToUpdate);
+    }
+
     /**
      * @return \Symfony\Component\HttpFoundation\JsonResponse|\Symfony\Component\HttpFoundation\RedirectResponse
      */
@@ -437,6 +582,7 @@ class ResultController extends CommonFormController
     {
         switch ($action) {
             case 'batchDelete':
+            case 'batchMarkSpam':
                 $formId                             = $this->getFormIdFromRequest();
                 $args['viewParameters']['objectId'] = $formId;
                 break;
