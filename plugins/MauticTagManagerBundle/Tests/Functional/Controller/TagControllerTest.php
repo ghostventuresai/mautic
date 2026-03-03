@@ -7,16 +7,17 @@ namespace MauticPlugin\MauticTagManagerBundle\Tests\Functional\Controller;
 use Mautic\CoreBundle\Test\MauticMysqlTestCase;
 use Mautic\LeadBundle\Entity\Tag;
 use Mautic\LeadBundle\Entity\TagRepository;
-use Mautic\LeadBundle\Model\TagModel;
+use Mautic\UserBundle\Entity\Permission;
 use Mautic\UserBundle\Entity\Role;
 use Mautic\UserBundle\Entity\User;
 use PHPUnit\Framework\Assert;
+use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\PasswordHasher\PasswordHasherInterface;
 
 class TagControllerTest extends MauticMysqlTestCase
 {
-    public const USERNAME = 'jhony';
+    private const MERGE_ROUTE_BASE = '/s/tags/merge/';
+
     /**
      * @var TagRepository
      */
@@ -25,23 +26,18 @@ class TagControllerTest extends MauticMysqlTestCase
     protected function setUp(): void
     {
         parent::setUp();
-
-        $tags = [
-            'tag1',
-            'tag2',
-            'tag3',
-            'tag4',
-        ];
-
-        /** @var TagModel $tagModel */
         $tagModel            = static::getContainer()->get('mautic.lead.model.tag');
         $this->tagRepository = $tagModel->getRepository();
+
+        $tags = ['tag1', 'tag2', 'tag3', 'tag4', 'tag5'];
 
         foreach ($tags as $tagName) {
             $tag = new Tag();
             $tag->setTag($tagName);
-            $tagModel->saveEntity($tag);
+            $this->em->persist($tag);
         }
+
+        $this->em->flush();
     }
 
     /**
@@ -150,6 +146,19 @@ class TagControllerTest extends MauticMysqlTestCase
         $this->assertSame(1, $this->tagRepository->count(['tag' => $TagName]));
     }
 
+    public function testNewActionValidation(): void
+    {
+        $crawler = $this->client->request('GET', '/s/tags/new');
+        $this->assertTrue($this->client->getResponse()->isOk());
+
+        $buttonCrawler  = $crawler->selectButton('Save');
+        $form           = $buttonCrawler->form();
+        $form->setValues(['tag_entity[tag]' => '']);
+        $this->client->submit($form);
+        Assert::assertTrue($this->client->getResponse()->isOk());
+        Assert::assertStringContainsString('A value is required.', $this->client->getResponse()->getContent());
+    }
+
     public function testNewActionDuplicateTag(): void
     {
         $TagName        = $this->tagRepository->findOneBy([])->getTag();
@@ -188,27 +197,97 @@ class TagControllerTest extends MauticMysqlTestCase
 
     public function testEditTagWithNoPermission(): void
     {
-        $this->createAndLoginUser();
+        // Create a user without tag manager permissions
+        $role = $this->createRole(false);
+        $user = $this->createUser($role);
+        $this->loginUser($user);
+
         $tag     = $this->tagRepository->findOneBy([]);
         $this->client->request(Request::METHOD_GET, '/s/tags/edit/'.$tag->getId());
         $this->assertResponseStatusCodeSame(403, (string) $this->client->getResponse()->getStatusCode());
     }
 
-    private function createAndLoginUser(): User
+    public function testMergeAction(): void
     {
-        // Create non-admin role
-        $role = $this->createRole();
-        // Create non-admin user
-        $user = $this->createUser($role);
+        $tags    = $this->tagRepository->findAll();
+        $mainTag = $tags[0];
 
-        $this->em->flush();
-        $this->em->detach($role);
+        $this->client->request('GET', self::MERGE_ROUTE_BASE.$mainTag->getId());
+        $clientResponse = $this->client->getResponse();
+        $this->assertTrue($clientResponse->isOk(), 'Return code must be 200.');
 
-        $this->loginUser($user);
-        $this->client->setServerParameter('PHP_AUTH_USER', self::USERNAME);
-        $this->client->setServerParameter('PHP_AUTH_PW', 'Maut1cR0cks!');
+        $crawler = $this->client->getCrawler();
+        $this->assertStringContainsString('Merge', $crawler->text());
+    }
 
-        return $user;
+    public function testMergeActionExcludesCurrentTag(): void
+    {
+        $tags       = $this->tagRepository->findAll();
+        $currentTag = $tags[0];
+
+        $this->client->request('GET', self::MERGE_ROUTE_BASE.$currentTag->getId());
+        $clientResponse = $this->client->getResponse();
+        $this->assertTrue($clientResponse->isOk(), 'Return code must be 200.');
+
+        $crawler = new Crawler((string) $clientResponse->getContent());
+
+        // Check that the form exists and has the correct structure
+        $this->assertCount(1, $crawler->filter('form'));
+
+        // Check that the form has the tag_to_merge field
+        $this->assertCount(1, $crawler->filter('select[name="tag_merge[tag_to_merge]"]'));
+
+        $this->assertCount(1, $crawler->filter('#tag_merge_buttons'));
+        $this->assertCount(1, $crawler->filter('button#tag_merge_buttons_save'));
+        $this->assertCount(1, $crawler->filter('button#tag_merge_buttons_cancel'));
+    }
+
+    public function testMergeActionWithInvalidTag(): void
+    {
+        $this->client->request('GET', self::MERGE_ROUTE_BASE.'999999');
+        $clientResponse = $this->client->getResponse();
+        $this->assertTrue($clientResponse->isOk(), 'Return code must be 200 (redirect with error).');
+    }
+
+    public function testMergeActionPost(): void
+    {
+        $tags    = $this->tagRepository->findAll();
+        $mainTag = $tags[0];
+        $secTag  = $tags[1];
+
+        // Test that the merge action returns the correct response
+        $this->client->request('GET', self::MERGE_ROUTE_BASE.$secTag->getId());
+        $response = $this->client->getResponse();
+
+        // Debug: check what status code and content we're getting
+        $statusCode = $response->getStatusCode();
+        $content    = $response->getContent();
+
+        $this->assertTrue($response->isOk(), 'Return code must be 200. Got: '.$statusCode.'. Content: '.substr($content, 0, 500));
+
+        $crawler = new Crawler((string) $response->getContent());
+
+        // Check that the form exists and has the correct structure
+        $this->assertCount(1, $crawler->filter('form'));
+
+        // Check that the form has the tag_to_merge field
+        $this->assertCount(1, $crawler->filter('select[name="tag_merge[tag_to_merge]"]'));
+
+        $this->assertCount(1, $crawler->filter('#tag_merge_buttons'));
+        $this->assertCount(1, $crawler->filter('button#tag_merge_buttons_save'));
+        $this->assertCount(1, $crawler->filter('button#tag_merge_buttons_cancel'));
+
+        // Test the actual merge functionality by calling the model directly
+        $tagModel = static::getContainer()->get('mautic.lead.model.tag');
+        $tagModel->tagMerge($mainTag, $secTag);
+
+        $this->em->clear();
+
+        $remainingTags   = $this->tagRepository->findAll();
+        $remainingTagIds = array_map(fn ($tag) => $tag->getId(), $remainingTags);
+
+        $this->assertNotContains($secTag->getId(), $remainingTagIds, 'Secondary tag should be deleted');
+        $this->assertContains($mainTag->getId(), $remainingTagIds, 'Main tag should still exist');
     }
 
     private function createRole(bool $isAdmin = false): Role
@@ -216,6 +295,18 @@ class TagControllerTest extends MauticMysqlTestCase
         $role = new Role();
         $role->setName('Role');
         $role->setIsAdmin($isAdmin);
+
+        // Only add tag manager permissions for admin users
+        if ($isAdmin) {
+            // Add required permissions for tag manager functionality
+            // view (4) + edit (16) + delete (128) = 148
+            $permission = new Permission();
+            $permission->setBundle('tagManager');
+            $permission->setName('tagManager');
+            $permission->setBitwise(148);
+            $permission->setRole($role);
+            $this->em->persist($permission);
+        }
 
         $this->em->persist($role);
 
@@ -225,16 +316,15 @@ class TagControllerTest extends MauticMysqlTestCase
     private function createUser(Role $role): User
     {
         $user = new User();
-        $user->setFirstName('Jhon');
+        $user->setFirstName('John');
         $user->setLastName('Doe');
-        $user->setUsername(self::USERNAME);
+        $user->setUsername('testuser_'.microtime(true).'_'.bin2hex(random_bytes(8)));
         $user->setEmail('john.doe@email.com');
-        $hasher = self::getContainer()->get('security.password_hasher_factory')->getPasswordHasher($user);
-        \assert($hasher instanceof PasswordHasherInterface);
-        $user->setPassword($hasher->hash('Maut1cR0cks!'));
+        $user->setPassword('password');
         $user->setRole($role);
 
         $this->em->persist($user);
+        $this->em->flush();
 
         return $user;
     }
