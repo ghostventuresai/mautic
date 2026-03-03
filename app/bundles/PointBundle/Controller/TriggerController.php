@@ -4,6 +4,7 @@ namespace Mautic\PointBundle\Controller;
 
 use Mautic\CoreBundle\Controller\FormController;
 use Mautic\CoreBundle\Factory\PageHelperFactoryInterface;
+use Mautic\CoreBundle\Helper\PageHelperInterface;
 use Mautic\PointBundle\Entity\Trigger;
 use Mautic\PointBundle\Model\TriggerEventModel;
 use Mautic\PointBundle\Model\TriggerModel;
@@ -38,10 +39,84 @@ class TriggerController extends FormController
 
         $pageHelper = $pageHelperFactory->make('mautic.point.trigger', $page);
 
-        $limit      = $pageHelper->getLimit();
-        $start      = $pageHelper->getStart();
-        $search     = $request->get('search', $request->getSession()->get('mautic.point.trigger.filter', ''));
-        $filter     = ['string' => $search, 'force' => []];
+        [$limit, $start, $search, $filter] = $this->initializeIndexFilters($pageHelper, $request, 'mautic.point.trigger.filter');
+
+        /** @var \Mautic\CategoryBundle\Model\CategoryModel $categoryModel */
+        $categoryModel        = $this->getModel('category');
+        $categories           = $categoryModel->getLookupResults('point', '', 0);
+        $categoryFilterPrefix = $this->translator->trans('mautic.core.searchcommand.category');
+
+        $listFilters = [
+            'filters' => [
+                'placeholder' => $this->translator->trans('mautic.core.category.filter.placeholder'),
+                'multiple'    => true,
+                'groups'      => [
+                    'mautic.core.filter.categories' => [
+                        'options' => $categories,
+                        'prefix'  => $categoryFilterPrefix,
+                    ],
+                ],
+            ],
+        ];
+
+        $session        = $request->getSession();
+        $currentFilters = $session->get('mautic.point.trigger.list_filters', []);
+        $updatedFilters = $request->get('filters', false);
+
+        if ($updatedFilters) {
+            $newFilters     = [];
+            $updatedFilters = json_decode($updatedFilters, true);
+
+            if ($updatedFilters) {
+                foreach ($updatedFilters as $updatedFilter) {
+                    [$clmn, $fltr]       = explode(':', $updatedFilter);
+                    $newFilters[$clmn][] = $fltr;
+                }
+
+                $currentFilters = $newFilters;
+            } else {
+                $currentFilters = [];
+            }
+        }
+        $session->set('mautic.point.trigger.list_filters', $currentFilters);
+
+        if (!empty($currentFilters)) {
+            $categoryIdsByAlias = [];
+            foreach ($categories as $category) {
+                if (!empty($category['alias'])) {
+                    $categoryIdsByAlias[$category['alias']] = (int) $category['id'];
+                }
+            }
+
+            $catIds = [];
+            foreach ($currentFilters as $type => $typeFilters) {
+                if ($type === $categoryFilterPrefix) {
+                    $type = 'category';
+                }
+
+                if ('category' !== $type) {
+                    continue;
+                }
+
+                $listFilters['filters']['groups']['mautic.core.filter.categories']['values'] = $typeFilters;
+
+                foreach ($typeFilters as $fltr) {
+                    if (is_numeric($fltr)) {
+                        $catIds[] = (int) $fltr;
+                        continue;
+                    }
+
+                    if (isset($categoryIdsByAlias[$fltr])) {
+                        $catIds[] = $categoryIdsByAlias[$fltr];
+                    }
+                }
+            }
+
+            if (!empty($catIds)) {
+                $filter['force'][] = ['column' => 'cat.id', 'expr' => 'in', 'value' => array_values(array_unique($catIds))];
+            }
+        }
+
         $orderBy    = $request->getSession()->get('mautic.point.trigger.orderby', 't.name');
         $orderByDir = $request->getSession()->get('mautic.point.trigger.orderbydir', 'ASC');
         $triggers   = $this->getModel('point.trigger')->getEntities(
@@ -78,6 +153,7 @@ class TriggerController extends FormController
         return $this->delegateView([
             'viewParameters' => [
                 'searchValue' => $search,
+                'filters'     => $listFilters,
                 'items'       => $triggers,
                 'page'        => $page,
                 'limit'       => $limit,
@@ -622,5 +698,18 @@ class TriggerController extends FormController
         $session = $request->getSession();
         $session->remove('mautic.point.'.$sessionId.'.triggerevents.modified');
         $session->remove('mautic.point.'.$sessionId.'.triggerevents.deleted');
+    }
+
+    /**
+     * @return array{0: int, 1: int, 2: string, 3: array<string, array<int, array<string, mixed>>>}
+     */
+    private function initializeIndexFilters(PageHelperInterface $pageHelper, Request $request, string $sessionFilterKey): array
+    {
+        $limit  = $pageHelper->getLimit();
+        $start  = $pageHelper->getStart();
+        $search = $request->get('search', $request->getSession()->get($sessionFilterKey, ''));
+        $filter = ['string' => $search, 'force' => []];
+
+        return [$limit, $start, $search, $filter];
     }
 }
