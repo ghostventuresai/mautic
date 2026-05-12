@@ -43,6 +43,7 @@ return function (ContainerConfigurator $configurator): void {
     $services->alias('mautic.lead.model.note', Mautic\LeadBundle\Model\NoteModel::class);
     $services->alias('mautic.lead.model.device', Mautic\LeadBundle\Model\DeviceModel::class);
     $services->alias('mautic.lead.model.company', Mautic\LeadBundle\Model\CompanyModel::class);
+    $services->alias('mautic.lead.model.company_segment', Mautic\LeadBundle\Model\CompanySegmentModel::class);
     $services->alias('mautic.lead.model.import', Mautic\LeadBundle\Model\ImportModel::class);
     $services->alias('mautic.lead.model.tag', Mautic\LeadBundle\Model\TagModel::class);
     $services->alias('mautic.lead.model.company_report_data', Mautic\LeadBundle\Model\CompanyReportData::class);
@@ -63,12 +64,15 @@ return function (ContainerConfigurator $configurator): void {
     $services->alias('mautic.lead.repository.points_change_log', Mautic\LeadBundle\Entity\PointsChangeLogRepository::class);
     $services->alias('mautic.lead.repository.merged_records', Mautic\LeadBundle\Entity\MergeRecordRepository::class);
     $services->alias('mautic.lead.repository.field', Mautic\LeadBundle\Entity\LeadFieldRepository::class);
+    $services->alias('mautic.lead.repository.company_segment', Mautic\LeadBundle\Entity\CompanySegmentRepository::class);
+    $services->alias('mautic.lead.repository.segment_company', Mautic\LeadBundle\Entity\SegmentCompanyRepository::class);
     $services->alias('mautic.company.deduper', Mautic\LeadBundle\Deduplicate\CompanyDeduper::class);
     $services->alias('mautic.lead.helper.contact_request_helper', Mautic\LeadBundle\Helper\ContactRequestHelper::class);
     $services->alias('mautic.lead.helper.dnc_formatter_helper', Mautic\LeadBundle\Helper\DncFormatterHelper::class);
     $services->alias('mautic.tracker.contact', Mautic\LeadBundle\Tracker\ContactTracker::class);
     $services->alias('mautic.lead.field.settings.background_service', Mautic\LeadBundle\Field\BackgroundService::class);
     $services->alias('mautic.lead.report.dnc_report_service', Mautic\LeadBundle\Report\DncReportService::class);
+    $services->alias('mautic.lead.service.company_segment', Mautic\LeadBundle\Services\CompanySegmentService::class);
     $services->alias('mautic.helper.segment.count.cache', Mautic\LeadBundle\Helper\SegmentCountCacheHelper::class);
     $services->get(Mautic\LeadBundle\Validator\Constraints\SegmentDateValidator::class)->tag('validator.constraint_validator');
 };
