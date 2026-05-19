@@ -2,12 +2,18 @@
 
 namespace Mautic\AssetBundle\Controller;
 
+use Mautic\AssetBundle\Entity\Asset;
 use Mautic\AssetBundle\Model\AssetModel;
+use Mautic\AssetBundle\Service\ArchiveBuilder;
+use Mautic\AssetBundle\Service\BatchDownloadRequestValidator;
+use Mautic\AssetBundle\Service\BatchDownloadResponder;
+use Mautic\AssetBundle\Service\BatchFileCollector;
 use Mautic\CoreBundle\Controller\FormController;
 use Mautic\CoreBundle\Form\Type\DateRangeType;
 use Mautic\CoreBundle\Helper\CoreParametersHelper;
 use Mautic\CoreBundle\Helper\FileHelper;
 use Mautic\CoreBundle\Model\AuditLogModel;
+use Mautic\CoreBundle\Service\FlashBag;
 use Mautic\PluginBundle\Helper\IntegrationHelper;
 use Oneup\UploaderBundle\Templating\Helper\UploaderHelper;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -651,6 +657,46 @@ class AssetController extends FormController
             array_merge($postActionVars, [
                 'flashes' => $flashes,
             ])
+        );
+    }
+
+    public function batchDownloadAction(
+        Request $request,
+        BatchDownloadRequestValidator $requestValidator,
+        BatchFileCollector $fileCollector,
+        ArchiveBuilder $archiveBuilder,
+        BatchDownloadResponder $responder,
+    ): Response {
+        if (!$requestValidator->validatePermissions()) {
+            return $this->accessDenied();
+        }
+
+        try {
+            $ids                = $requestValidator->validateAndExtractIds($request);
+            $downloadableAssets = $fileCollector->collectDownloadableAssets($ids);
+            $zipPath            = $archiveBuilder->buildArchive($downloadableAssets);
+
+            return $responder->createResponse($zipPath);
+        } catch (\InvalidArgumentException $e) {
+            return $this->createBatchDownloadErrorResponse($e->getMessage());
+        } catch (\RuntimeException $e) {
+            return $this->createBatchDownloadErrorResponse($e->getMessage());
+        }
+    }
+
+    /**
+     * @param array<string, string|int> $messageVars
+     */
+    private function createBatchDownloadErrorResponse(string $messageKey, array $messageVars = []): JsonResponse
+    {
+        $this->addFlashMessage($messageKey, $messageVars, FlashBag::LEVEL_ERROR);
+
+        return new JsonResponse(
+            [
+                'message' => $this->translator->trans($messageKey, $messageVars, 'flashes'),
+                'flashes' => $this->getFlashContent(),
+            ],
+            Response::HTTP_BAD_REQUEST
         );
     }
 
