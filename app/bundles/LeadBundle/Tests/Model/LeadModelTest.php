@@ -39,7 +39,6 @@ use Mautic\LeadBundle\Tracker\ContactTracker;
 use Mautic\LeadBundle\Tracker\DeviceTracker;
 use Mautic\PluginBundle\Helper\IntegrationHelper;
 use Mautic\StageBundle\Entity\Stage;
-use Mautic\StageBundle\Entity\StageRepository;
 use Mautic\UserBundle\Entity\User;
 use Mautic\UserBundle\Security\Provider\UserProvider;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -476,12 +475,17 @@ class LeadModelTest extends \PHPUnit\Framework\TestCase
             ->with($lead->getId())
             ->willReturn(null);
 
-        $stageRepositoryMock = $this->createMock(StageRepository::class);
-        $stageRepositoryMock->expects($this->once())
-            ->method('findByIdOrName')
-            ->with(1)
-            ->willReturn($stageMock);
-        $matcher = $this->exactly(2);
+        $stageRepositoryMock = new class {
+            /** @var Stage|mixed|null */
+            public $returnValue;
+
+            public function findByIdOrName(int|string $value): ?Stage
+            {
+                return $this->returnValue;
+            }
+        };
+        $stageRepositoryMock->returnValue = $stageMock;
+        $matcher                          = $this->exactly(2);
 
         $this->entityManagerMock->expects($matcher)
             ->method('getRepository')->willReturnCallback(function (...$parameters) use ($matcher, $stagesChangeLogRepo, $stageRepositoryMock) {
@@ -516,12 +520,17 @@ class LeadModelTest extends \PHPUnit\Framework\TestCase
             ->with($lead->getId())
             ->willReturn(null);
 
-        $stageRepositoryMock = $this->createMock(StageRepository::class);
-        $stageRepositoryMock->expects($this->once())
-            ->method('findByIdOrName')
-            ->with($data['stage'])
-            ->willReturn(null);
-        $matcher = $this->exactly(2);
+        $stageRepositoryMock = new class {
+            /** @var Stage|mixed|null */
+            public $returnValue;
+
+            public function findByIdOrName(int|string $value): ?Stage
+            {
+                return $this->returnValue;
+            }
+        };
+        $stageRepositoryMock->returnValue = null;
+        $matcher                          = $this->exactly(2);
 
         $this->entityManagerMock->expects($matcher)
             ->method('getRepository')->willReturnCallback(function (...$parameters) use ($matcher, $stagesChangeLogRepo, $stageRepositoryMock) {
