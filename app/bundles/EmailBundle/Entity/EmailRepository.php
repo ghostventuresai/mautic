@@ -7,6 +7,7 @@ use Doctrine\DBAL\Query\QueryBuilder;
 use Doctrine\ORM\Query;
 use Doctrine\ORM\Tools\Pagination\Paginator;
 use Mautic\ChannelBundle\Entity\MessageQueue;
+use Mautic\CoreBundle\Doctrine\DatabasePlatform;
 use Mautic\CoreBundle\Entity\CommonRepository;
 use Mautic\CoreBundle\Helper\DateTimeHelper;
 use Mautic\LeadBundle\Entity\DoNotContact;
@@ -390,13 +391,27 @@ class EmailRepository extends CommonRepository
         $q->select('partial e.{id, subject, name, language}');
 
         if (!empty($search)) {
+            $param = 'search';
             if (is_array($search)) {
                 $search = array_map('intval', $search);
-                $q->andWhere($q->expr()->in('e.id', ':search'))
-                    ->setParameter('search', $search);
+                $q->andWhere($q->expr()->in('e.id', ':'.$param))
+                    ->setParameter($param, $search);
             } else {
-                $q->andWhere($q->expr()->like('e.name', ':search'))
-                    ->setParameter('search', "%{$search}%");
+                $platform = $this->getEntityManager()->getConnection()->getDatabasePlatform();
+
+                $q->andWhere(
+                    DatabasePlatform::getCaseInsensitiveLike(
+                        $platform,
+                        'e.name',
+                        ':'.$param,
+                        DatabasePlatform::FLAG_FORCE_LOWER_COLUMN
+                    )
+                );
+
+                $q->setParameter(
+                    $param,
+                    '%'.DatabasePlatform::normalizeSearchValue($platform, $search).'%'
+                );
             }
         }
 
@@ -488,7 +503,11 @@ class EmailRepository extends CommonRepository
     public function getUniqueClicks(QueryBuilder $queryBuilder): int
     {
         $this->addTrackableTablesForEmailStats($queryBuilder);
-        $queryBuilder->select('SUM( tr.unique_hits) as `unique_clicks`');
+
+        $connection      = $this->getEntityManager()->getConnection();
+        $uniqueClicksCol = $connection->quoteIdentifier('unique_clicks');
+
+        $queryBuilder->select("SUM(tr.unique_hits) as $uniqueClicksCol");
 
         return (int) $queryBuilder->executeQuery()->fetchOne();
     }
